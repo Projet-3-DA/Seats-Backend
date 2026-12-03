@@ -352,3 +352,107 @@ describe('diffusion des ventes en direct (#35)', () => {
     expect(recu).toBe(false);
   });
 });
+
+describe('nombre de personnes qui consultent le plan (#145)', () => {
+  // Attend que `c` reçoive pour cet événement le nombre attendu (ou, sans nombre, le prochain nombre).
+  // Les diffusions précédentes peuvent encore arriver : on les ignore au lieu de les prendre pour la réponse.
+  function prochainNombre(c, evenementId, attendu) {
+    return new Promise((resolve) => {
+      const ecouter = (donnees) => {
+        if (donnees.evenementId !== evenementId) return;
+        if (attendu !== undefined && donnees.nombre !== attendu) return;
+        c.off('plan:consultations', ecouter);
+        resolve(donnees);
+      };
+      c.on('plan:consultations', ecouter);
+    });
+  }
+  // Rejoint le plan et attend la réponse du serveur (le nombre diffusé à toute la room).
+  async function rejoindre(c, evenementId) {
+    const recu = prochainNombre(c, evenementId);
+    c.emit('plan:rejoindre', evenementId);
+    return recu;
+  }
+
+  it('compte chaque arrivée et la diffuse à ceux qui regardent déjà', async () => {
+    const a = client(501);
+    await expect(rejoindre(a, 900)).resolves.toEqual({ evenementId: 900, nombre: 1 });
+
+    const vuParA = prochainNombre(a, 900, 2);
+    const b = client(502);
+    await expect(rejoindre(b, 900)).resolves.toEqual({ evenementId: 900, nombre: 2 });
+    await expect(vuParA).resolves.toEqual({ evenementId: 900, nombre: 2 });
+    expect(realtime.nombreConsultations(900)).toBe(2);
+  });
+
+  it('retire celui qui quitte le plan, puis celui qui se déconnecte', async () => {
+    const a = client(511);
+    const b = client(512);
+    const c = client(513);
+    await rejoindre(a, 901);
+    await rejoindre(b, 901);
+    await rejoindre(c, 901);
+    // Laisse arriver chez `a` les nombres diffusés aux arrivées de b et c avant d'écouter le départ.
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(realtime.nombreConsultations(901)).toBe(3);
+
+    let vuParA = prochainNombre(a, 901, 2);
+    b.emit('plan:quitter', 901);
+    await expect(vuParA).resolves.toEqual({ evenementId: 901, nombre: 2 });
+
+    vuParA = prochainNombre(a, 901, 1);
+    c.close();
+    await expect(vuParA).resolves.toEqual({ evenementId: 901, nombre: 1 });
+    expect(realtime.nombreConsultations(901)).toBe(1);
+  });
+
+  it('compte une seule fois un compte ouvert dans plusieurs onglets, tant qu’il lui en reste un', async () => {
+    const autre = client(521);
+    await rejoindre(autre, 902);
+    const onglet1 = client(522);
+    const onglet2 = client(522);
+    await rejoindre(onglet1, 902);
+    await expect(rejoindre(onglet2, 902)).resolves.toEqual({ evenementId: 902, nombre: 2 });
+
+    // Fermer un des deux onglets ne change rien : le compte est toujours sur le plan.
+    onglet1.close();
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    expect(realtime.nombreConsultations(902)).toBe(2);
+
+    const vuParAutre = prochainNombre(autre, 902, 1);
+    onglet2.close();
+    await expect(vuParAutre).resolves.toEqual({ evenementId: 902, nombre: 1 });
+  });
+
+  it('compte chaque visiteur anonyme séparément, et un plan sans personne revient à 0', async () => {
+    const anonyme1 = connecter(url);
+    const anonyme2 = connecter(url);
+    clients.push(anonyme1, anonyme2);
+    await rejoindre(anonyme1, 903);
+    await expect(rejoindre(anonyme2, 903)).resolves.toEqual({ evenementId: 903, nombre: 2 });
+
+    anonyme1.close();
+    anonyme2.close();
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    expect(realtime.nombreConsultations(903)).toBe(0);
+  });
+
+  it('ne compte que le plan consulté, et ignore un identifiant mal formé', async () => {
+    const a = client(531);
+    const b = client(532);
+    await rejoindre(a, 904);
+    await rejoindre(b, 905);
+    b.emit('plan:rejoindre', '904');
+    await new Promise((resolve) => setTimeout(resolve, 150));
+
+    expect(realtime.nombreConsultations(904)).toBe(1);
+    expect(realtime.nombreConsultations(905)).toBe(1);
+  });
+
+  it("n'envoie que le nombre : ni identifiant, ni nom, ni courriel", async () => {
+    const a = client(541);
+    const recu = await rejoindre(a, 906);
+    expect(Object.keys(recu).sort()).toEqual(['evenementId', 'nombre']);
+    expect(JSON.stringify(recu)).not.toMatch(/541/);
+  });
+});
