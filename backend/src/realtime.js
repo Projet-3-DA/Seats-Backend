@@ -164,6 +164,12 @@ function estSelectionneParAutre(evenementId, siegeIds, userId) {
   });
 }
 
+// Une confirmation n'est valable que si le spectateur tient encore tous ses sièges : sinon son délai (ou
+// son plafond, #163/#169) a expiré, même si personne d'autre ne les a repris depuis (#164).
+function tientSelection(evenementId, siegeIds, userId) {
+  return siegeIds.every((id) => selections.get(cle(evenementId, id))?.userId === userId);
+}
+
 // Après une réservation confirmée : on retire les sélections et tout le monde voit les sièges passer à « réservé ».
 function diffuserReserves(evenementId, siegeIds) {
   // Le plafond du spectateur ne repart de zéro que s'il ne tient plus aucun siège : il peut en garder un
@@ -188,6 +194,7 @@ function diffuserVentes(evenementId, ventes) {
 module.exports = {
   init,
   estSelectionneParAutre,
+  tientSelection,
   diffuserReserves,
   diffuserVentes,
   PLAFOND_SELECTION_MS,
