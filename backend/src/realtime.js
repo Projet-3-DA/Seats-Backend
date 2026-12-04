@@ -15,6 +15,11 @@ const selections = new Map();
 // sélectionné et n'est pas relancé par les suivants ; il disparaît quand le spectateur ne tient plus aucun
 // siège. `echeance` (horodatage) sert à renvoyer au client le temps qu'il reste.
 const plafonds = new Map();
+// Personnes qui consultent le plan de chaque événement (#145), evenementId → Map(identité → Set(socketId)).
+// Identité : `u:<id>` pour un compte connecté, compté une seule fois quel que soit son nombre d'onglets ou
+// d'appareils ; `s:<socketId>` pour un visiteur anonyme, qu'on ne peut pas reconnaître d'un onglet à l'autre.
+// Seul le nombre d'identités est envoyé aux navigateurs, jamais qui elles sont.
+const presences = new Map();
 let plafondSelectionMs = PLAFOND_SELECTION_MS;
 let io = null;
 
@@ -32,6 +37,39 @@ function selectionsDe(evenementId, userId) {
   return [...selections]
     .filter(([k, s]) => k.startsWith(prefixe) && s.userId === userId)
     .map(([k, s]) => ({ siegeId: Number(k.slice(prefixe.length)), socketId: s.socketId }));
+}
+
+const identite = (socket) => (socket.data.user ? `u:${socket.data.user.id}` : `s:${socket.id}`);
+
+function nombreConsultations(evenementId) {
+  return presences.get(evenementId)?.size ?? 0;
+}
+
+// Diffusé à toute la room du plan, y compris à celui qui arrive : chacun voit le même nombre (#145).
+function diffuserConsultations(evenementId) {
+  io?.to(salon(evenementId)).emit('plan:consultations', { evenementId, nombre: nombreConsultations(evenementId) });
+}
+
+function entrerSurPlan(socket, evenementId) {
+  if (!presences.has(evenementId)) presences.set(evenementId, new Map());
+  const parIdentite = presences.get(evenementId);
+  const id = identite(socket);
+  if (!parIdentite.has(id)) parIdentite.set(id, new Set());
+  parIdentite.get(id).add(socket.id);
+  socket.data.plans.add(evenementId);
+  diffuserConsultations(evenementId);
+}
+
+// Un compte ouvert dans plusieurs onglets reste compté tant qu'il lui en reste un sur le plan.
+function sortirDuPlan(socket, evenementId) {
+  socket.data.plans.delete(evenementId);
+  const parIdentite = presences.get(evenementId);
+  const id = identite(socket);
+  const sockets = parIdentite?.get(id);
+  if (!sockets?.delete(socket.id)) return;
+  if (sockets.size === 0) parIdentite.delete(id);
+  if (parIdentite.size === 0) presences.delete(evenementId);
+  diffuserConsultations(evenementId);
 }
 
 // Plus aucun siège tenu : le plafond repart de zéro à la prochaine sélection (#163).
@@ -91,16 +129,24 @@ function init(
   });
 
   io.on('connection', (socket) => {
+    socket.data.plans = new Set();
+
     socket.on('plan:rejoindre', (evenementId) => {
+      // Un identifiant mal formé créerait un compteur à part : on ignore ce qui n'est pas un entier.
+      if (!Number.isInteger(evenementId)) return;
       socket.join(salon(evenementId));
       const prefixe = `${evenementId}:`;
       const siegeIds = [...selections]
         .filter(([k, s]) => k.startsWith(prefixe) && s.socketId !== socket.id)
         .map(([k]) => Number(k.slice(prefixe.length)));
       socket.emit('plan:selections', { siegeIds });
+      entrerSurPlan(socket, evenementId);
     });
 
-    socket.on('plan:quitter', (evenementId) => socket.leave(salon(evenementId)));
+    socket.on('plan:quitter', (evenementId) => {
+      socket.leave(salon(evenementId));
+      sortirDuPlan(socket, evenementId);
+    });
 
     // Abonnement aux ventes en direct (#35) : réservé à l'organisateur propriétaire de l'événement,
     // vérifié ici (pas seulement côté client) puisqu'un socket peut émettre n'importe quel evenementId.
@@ -146,7 +192,10 @@ function init(
       if (selections.get(cle(evenementId, siegeId))?.socketId === socket.id) liberer(evenementId, siegeId);
     });
 
+    // Onglet fermé : immédiat. Connexion perdue sans fermeture (réseau coupé, veille) : Socket.IO s'en rend
+    // compte au plus tard après pingInterval + pingTimeout, soit environ 45 s par défaut (#145).
     socket.on('disconnect', () => {
+      [...socket.data.plans].forEach((evenementId) => sortirDuPlan(socket, evenementId));
       for (const [k, s] of selections) {
         if (s.socketId !== socket.id) continue;
         const [evenementId, siegeId] = k.split(':').map(Number);
@@ -187,6 +236,7 @@ function diffuserVentes(evenementId, ventes) {
 
 module.exports = {
   init,
+  nombreConsultations,
   estSelectionneParAutre,
   diffuserReserves,
   diffuserVentes,
