@@ -47,6 +47,9 @@ describe('sélection de sièges en temps réel (#8, #31, #32)', () => {
     expect((await emettre(b, 'siege:selectionner', { evenementId: 7, siegeId: 101 })).ok).toBe(false);
     expect(realtime.estSelectionneParAutre(7, [101], 2)).toBe(true);
     expect(realtime.estSelectionneParAutre(7, [101], 1)).toBe(false);
+    // Détenteur : confirmation valable (#164). Un autre spectateur : refusée, même sans conflit (#31/#32).
+    expect(realtime.tientSelection(7, [101], 1)).toBe(true);
+    expect(realtime.tientSelection(7, [101], 2)).toBe(false);
 
     // Un nouvel arrivant voit le siège déjà en sélection.
     const c = client(3);
@@ -57,6 +60,8 @@ describe('sélection de sièges en temps réel (#8, #31, #32)', () => {
     a.close();
     await expect(libere).resolves.toEqual({ siegeId: 101 });
     expect(realtime.estSelectionneParAutre(7, [101], 2)).toBe(false);
+    // Déconnecté : sa confirmation ne serait plus valable non plus (#164).
+    expect(realtime.tientSelection(7, [101], 1)).toBe(false);
   });
 
   it('refuse la sélection à un visiteur non connecté', async () => {
@@ -120,6 +125,9 @@ describe('plafond global de la sélection (#163, #169)', () => {
     expect(rt.estSelectionneParAutre(30, [301], 2)).toBe(false);
     expect(rt.estSelectionneParAutre(30, [302], 2)).toBe(false);
     expect(rt.estSelectionneParAutre(30, [303], 2)).toBe(false);
+    // Plafond atteint : une confirmation arrivée après coup est refusée (#164), même si personne d'autre
+    // n'a repris les sièges depuis.
+    expect(rt.tientSelection(30, [301, 302, 303], 1)).toBe(false);
     await dormir(100);
     expect(liberesVusParB).toEqual(expect.arrayContaining([301, 302, 303]));
   });
@@ -167,6 +175,8 @@ describe('plafond global de la sélection (#163, #169)', () => {
 
     await selectionner(a, 33, 331);
     rt.diffuserReserves(33, [331]);
+    // Déjà réservé : une confirmation en double pour ce siège n'est plus valable (#164).
+    expect(rt.tientSelection(33, [331], 1)).toBe(false);
     await dormir(900);
     await selectionner(a, 33, 332);
     await dormir(600);
