@@ -46,7 +46,12 @@ const prisma = {
     findUnique: jest.fn(),
     updateMany: jest.fn(),
     deleteMany: jest.fn(),
+    // Limites de #176 : aucun billet ni transaction par défaut, à surcharger avec mockResolvedValueOnce.
+    count: jest.fn(async () => 0),
+    groupBy: jest.fn(async () => []),
   },
+  // Verrou de reserverSieges (#176) : sans effet ici.
+  $executeRaw: jest.fn(async () => 0),
   // Supporte les deux formes de `prisma.$transaction` :
   //  - callback : `prisma.$transaction(async (tx) => { await tx.salle.create(...) })`, testable en
   //    configurant directement prisma.salle.create, sans rien connaître d'une vraie transaction.

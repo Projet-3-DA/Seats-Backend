@@ -104,6 +104,24 @@ describe('POST /api/reservations', () => {
     expect(res.body).toEqual({ success: false, error: 'Un ou plusieurs sièges viennent d\'être pris.' });
   });
 
+  it('refuse la 4e transaction pour un même événement avec un message clair (#176)', async () => {
+    prisma.evenement.findUnique.mockResolvedValue(evenement);
+    prisma.reservation.groupBy.mockResolvedValueOnce([1, 2, 3].map((j) => ({ dateConfirmation: new Date(2026, 11, j) })));
+    prisma.reservation.create.mockClear();
+
+    const res = await request(app)
+      .post('/api/reservations')
+      .set('Authorization', `Bearer ${jeton({ userId: 5, role: 'spectateur' })}`)
+      .send(corps);
+
+    expect(res.status).toBe(403);
+    expect(res.body).toEqual({
+      success: false,
+      error: 'Vous avez atteint la limite de 3 réservations confirmées pour cet événement.',
+    });
+    expect(prisma.reservation.create).not.toHaveBeenCalled();
+  });
+
   it('refuse la confirmation si le délai de sélection a expiré, sans rien enregistrer (#164)', async () => {
     realtime.tientSelection.mockReturnValue(false);
     prisma.reservation.create.mockClear();

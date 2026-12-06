@@ -1,7 +1,7 @@
 jest.mock('../../lib/prisma');
 
 const prisma = require('../../lib/prisma');
-const { getReservationsByUser, reserverSieges, annulerReservation, annulerMaReservation } = require('./reservations.service');
+const { getReservationsByUser, compterReservations, reserverSieges, annulerReservation, annulerMaReservation } = require('./reservations.service');
 
 it.todo('cancelReservation() libère les sièges et refuse si la réservation ne m\'appartient pas (#12)');
 it.todo("reserverSieges() empêche de sélectionner un siège déjà en sélection par un autre (#26, #30, #31)");
@@ -119,6 +119,83 @@ describe('reserverSieges', () => {
     prisma.reservation.create.mockRejectedValue(Object.assign(new Error('unique constraint'), { code: 'P2002' }));
 
     await expect(reserverSieges(attendreSieges())).rejects.toMatchObject({ status: 409 });
+  });
+});
+
+describe('limite de 8 billets et 3 transactions par événement (#176)', () => {
+  const evenement = {
+    id: 1,
+    dateHeure: new Date(Date.now() + 86_400_000),
+    salle: { sieges: [101, 102, 103, 104].map((id) => ({ id })) },
+  };
+  const date = (n) => ({ dateConfirmation: new Date(2026, 11, n) });
+
+  it('compterReservations compte les sièges non annulés et les confirmations, annulées comprises', async () => {
+    prisma.reservation.count.mockResolvedValueOnce(4);
+    prisma.reservation.groupBy.mockResolvedValueOnce([date(1), date(2)]);
+
+    await expect(compterReservations(1, 5)).resolves.toEqual({ billets: 4, transactions: 2 });
+    expect(prisma.reservation.count).toHaveBeenCalledWith({ where: { evenementId: 1, spectateurId: 5, statut: 'confirmee' } });
+    // Une transaction = une dateConfirmation, quel que soit son statut actuel (annulée comprise).
+    expect(prisma.reservation.groupBy).toHaveBeenCalledWith({
+      by: ['dateConfirmation'],
+      where: { evenementId: 1, spectateurId: 5, dateConfirmation: { not: null } },
+    });
+  });
+
+  it('verrouille le couple spectateur/événement avant de compter', async () => {
+    prisma.evenement.findUnique.mockResolvedValue(evenement);
+    prisma.reservation.create.mockResolvedValue({ id: 1 });
+
+    await reserverSieges({ spectateurId: 5, evenementId: 1, siegeIds: [101] });
+
+    const [requete, ...valeurs] = prisma.$executeRaw.mock.calls[0];
+    expect(requete.join('?')).toMatch(/pg_advisory_xact_lock/);
+    expect(valeurs).toEqual([5, 1]);
+    expect(prisma.$executeRaw.mock.invocationCallOrder[0]).toBeLessThan(prisma.reservation.count.mock.invocationCallOrder[0]);
+  });
+
+  it('accepte une 3e transaction qui porte le total à 8 billets', async () => {
+    prisma.evenement.findUnique.mockResolvedValue(evenement);
+    prisma.reservation.count.mockResolvedValueOnce(6);
+    prisma.reservation.groupBy.mockResolvedValueOnce([date(1), date(2)]);
+    prisma.reservation.create.mockResolvedValueOnce({ id: 1 }).mockResolvedValueOnce({ id: 2 });
+
+    await expect(reserverSieges({ spectateurId: 5, evenementId: 1, siegeIds: [101, 102] })).resolves.toEqual([{ id: 1 }, { id: 2 }]);
+  });
+
+  it('refuse (403) une confirmation qui dépasserait 8 billets, sans rien enregistrer', async () => {
+    prisma.evenement.findUnique.mockResolvedValue(evenement);
+    prisma.reservation.count.mockResolvedValueOnce(7);
+
+    await expect(reserverSieges({ spectateurId: 5, evenementId: 1, siegeIds: [101, 102] })).rejects.toMatchObject({
+      status: 403,
+      message: 'Vous avez atteint la limite de 8 billets pour cet événement (sièges réservés et sélectionnés compris).',
+    });
+    expect(prisma.reservation.create).not.toHaveBeenCalled();
+  });
+
+  it('refuse (403) la 4e transaction, même si une des 3 premières a été annulée', async () => {
+    prisma.evenement.findUnique.mockResolvedValue(evenement);
+    // 2 billets encore actifs : la 3e transaction a été annulée mais compte toujours.
+    prisma.reservation.count.mockResolvedValueOnce(2);
+    prisma.reservation.groupBy.mockResolvedValueOnce([date(1), date(2), date(3)]);
+
+    await expect(reserverSieges({ spectateurId: 5, evenementId: 1, siegeIds: [101] })).rejects.toMatchObject({
+      status: 403,
+      message: 'Vous avez atteint la limite de 3 réservations confirmées pour cet événement.',
+    });
+    expect(prisma.reservation.create).not.toHaveBeenCalled();
+  });
+
+  it('donne la même dateConfirmation à tous les sièges d’une transaction', async () => {
+    prisma.evenement.findUnique.mockResolvedValue(evenement);
+    prisma.reservation.create.mockResolvedValue({ id: 1 });
+
+    await reserverSieges({ spectateurId: 5, evenementId: 1, siegeIds: [101, 102, 103] });
+
+    const dates = prisma.reservation.create.mock.calls.map(([{ data }]) => data.dateConfirmation);
+    expect(new Set(dates).size).toBe(1);
   });
 });
 
