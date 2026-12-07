@@ -8,6 +8,7 @@ jest.mock('../../realtime', () => ({
   tientSelection: jest.fn(() => true),
   diffuserReserves: jest.fn(),
   diffuserVentes: jest.fn(),
+  diffuserQuota: jest.fn(async () => {}),
 }));
 
 const jwt = require('jsonwebtoken');

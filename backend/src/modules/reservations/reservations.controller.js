@@ -42,6 +42,8 @@ async function reserverSieges(req, res, next) {
       siegeIds,
     });
     realtime.diffuserReserves(evenementId, siegeIds);
+    // Billets et transactions restants (#176), à jour dans tous les onglets du spectateur.
+    await realtime.diffuserQuota(evenementId, req.user.id);
     await diffuserVentesMaj(evenementId);
     res.status(201).json({ success: true, data: reservations });
   } catch (error) {
@@ -64,6 +66,8 @@ async function annulerReservation(req, res, next) {
       organisateurId: req.user.id,
       motif: req.body?.motif?.trim(),
     });
+    // Un siège annulé ne compte plus dans les billets du spectateur (#176).
+    await realtime.diffuserQuota(reservation.evenementId, reservation.spectateurId);
     await diffuserVentesMaj(reservation.evenementId);
     res.json({ success: true, data: reservation });
   } catch (error) {
@@ -86,6 +90,8 @@ async function annulerMaReservation(req, res, next) {
       spectateurId: req.user.id,
       motif: req.body?.motif?.trim(),
     });
+    // Un siège annulé ne compte plus dans les billets du spectateur (#176).
+    await realtime.diffuserQuota(reservation.evenementId, reservation.spectateurId);
     await diffuserVentesMaj(reservation.evenementId);
     res.json({ success: true, data: reservation });
   } catch (error) {

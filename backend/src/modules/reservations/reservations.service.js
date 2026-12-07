@@ -2,6 +2,12 @@ const prisma = require('../../lib/prisma');
 const httpError = require('../../lib/http-error');
 const { prixSiege } = require('../../lib/prix');
 const { organisateurSuspendu } = require('../../lib/compte-suspendu');
+const {
+  MAX_BILLETS,
+  MAX_TRANSACTIONS,
+  MESSAGE_LIMITE_BILLETS,
+  MESSAGE_LIMITE_TRANSACTIONS,
+} = require('../../lib/limites');
 
 async function getReservationsByUser(spectateurId) {
   const reservations = await prisma.reservation.findMany({
@@ -14,6 +20,20 @@ async function getReservationsByUser(spectateurId) {
     prix: prixSiege(r.siege, r.evenement.tarif),
     terminee: r.evenement.dateHeure < new Date(),
   }));
+}
+
+// Ce que le spectateur a déjà pris sur l'événement, pour les limites de #176.
+// - billets : sièges réservés et non annulés (un siège annulé ne compte plus).
+// - transactions : confirmations, annulées comprises. Une confirmation se reconnaît à sa dateConfirmation,
+//   commune à tous ses sièges (voir reserverSieges) : pas besoin d'une colonne de plus.
+// `client` : la transaction en cours de reserverSieges, ou Prisma lui-même.
+async function compterReservations(evenementId, spectateurId, client = prisma) {
+  const billets = await client.reservation.count({ where: { evenementId, spectateurId, statut: 'confirmee' } });
+  const confirmations = await client.reservation.groupBy({
+    by: ['dateConfirmation'],
+    where: { evenementId, spectateurId, dateConfirmation: { not: null } },
+  });
+  return { billets, transactions: confirmations.length };
 }
 
 // Enregistre la réservation confirmée d'un ou plusieurs sièges libres pour un événement (#6). Appelée au
@@ -37,33 +57,46 @@ async function reserverSieges({ spectateurId, evenementId, siegeIds }) {
   const maintenant = new Date();
 
   try {
-    // Une sélection "en_selection" expirée (ancienne réservation jamais confirmée) occupe encore la
-    // contrainte @@unique([siegeId, evenementId]) alors que le plan affiche le siège libre : sans ce
-    // nettoyage, il serait refusé (409) pour toujours (#15, #32). Une sélection encore valide n'est
-    // pas touchée : elle bloque toujours le siège. Tout est dans la même transaction que les créations.
-    const [, ...reservations] = await prisma.$transaction([
-      prisma.reservation.deleteMany({
+    return await prisma.$transaction(async (tx) => {
+      // Deux confirmations simultanées du même spectateur (deux onglets) liraient le même compte et
+      // dépasseraient ensemble la limite (#176) : ce verrou, propre au couple spectateur/événement et levé
+      // à la fin de la transaction, les fait passer l'une après l'autre.
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(${spectateurId}::int, ${evenementId}::int)`;
+      const { billets, transactions } = await compterReservations(evenementId, spectateurId, tx);
+      if (transactions >= MAX_TRANSACTIONS) throw httpError(403, MESSAGE_LIMITE_TRANSACTIONS);
+      if (billets + siegeIds.length > MAX_BILLETS) throw httpError(403, MESSAGE_LIMITE_BILLETS);
+
+      // Une sélection "en_selection" expirée (ancienne réservation jamais confirmée) occupe encore la
+      // contrainte @@unique([siegeId, evenementId]) alors que le plan affiche le siège libre : sans ce
+      // nettoyage, il serait refusé (409) pour toujours (#15, #32). Une sélection encore valide n'est
+      // pas touchée : elle bloque toujours le siège. Tout est dans la même transaction que les créations.
+      await tx.reservation.deleteMany({
         where: {
           evenementId,
           siegeId: { in: siegeIds },
           statut: 'en_selection',
           delaiExpiration: { lte: maintenant },
         },
-      }),
-      ...siegeIds.map((siegeId) =>
-        prisma.reservation.create({
-          data: {
-            spectateurId,
-            siegeId,
-            evenementId,
-            statut: 'confirmee',
-            dateConfirmation: maintenant,
-            delaiExpiration: maintenant,
-          },
-        }),
-      ),
-    ]);
-    return reservations;
+      });
+      // Tous les sièges d'une confirmation partagent la même dateConfirmation : c'est elle qui identifie la
+      // transaction dans compterReservations (#176).
+      const reservations = [];
+      for (const siegeId of siegeIds) {
+        reservations.push(
+          await tx.reservation.create({
+            data: {
+              spectateurId,
+              siegeId,
+              evenementId,
+              statut: 'confirmee',
+              dateConfirmation: maintenant,
+              delaiExpiration: maintenant,
+            },
+          }),
+        );
+      }
+      return reservations;
+    });
   } catch (error) {
     // Un siège déjà réservé (confirmé ou en sélection par quelqu'un d'autre) viole la contrainte
     // @@unique([siegeId, evenementId]) : Prisma lève P2002, toute la transaction est annulée (#16, #27, #38).
@@ -121,4 +154,10 @@ async function annulerMaReservation({ reservationId, spectateurId, motif }) {
   return marquerAnnulee(reservationId, motif);
 }
 
-module.exports = { getReservationsByUser, reserverSieges, annulerReservation, annulerMaReservation };
+module.exports = {
+  getReservationsByUser,
+  compterReservations,
+  reserverSieges,
+  annulerReservation,
+  annulerMaReservation,
+};

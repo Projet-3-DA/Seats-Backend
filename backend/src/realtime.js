@@ -1,6 +1,12 @@
 const { Server } = require('socket.io');
 const jwt = require('jsonwebtoken');
 const { jwtSecret } = require('./config/env');
+const {
+  MAX_BILLETS,
+  MAX_TRANSACTIONS,
+  MESSAGE_LIMITE_BILLETS,
+  MESSAGE_LIMITE_TRANSACTIONS,
+} = require('./lib/limites');
 
 // Seule limite de temps de la sélection d'un spectateur sur un événement (#169) : 2 minutes à partir de son
 // premier siège, quel que soit le nombre de sièges ajoutés ensuite. Remplace le délai de 60 s relancé à
@@ -22,6 +28,7 @@ const plafonds = new Map();
 const presences = new Map();
 let plafondSelectionMs = PLAFOND_SELECTION_MS;
 let io = null;
+let compterReservations = compterReservationsParDefaut;
 
 const cle = (evenementId, siegeId) => `${evenementId}:${siegeId}`;
 const clePlafond = (evenementId, userId) => `${evenementId}:${userId}`;
@@ -30,6 +37,8 @@ const salon = (evenementId) => `evenement:${evenementId}`;
 // bouger), alors que les ventes exposent le nom et le courriel des spectateurs ayant réservé — seul
 // l'organisateur propriétaire de l'événement peut la rejoindre (vérifié dans `ventes:rejoindre`).
 const salonVentes = (evenementId) => `ventes:${evenementId}`;
+// Tous les sockets d'un même compte (#176) : ses onglets et appareils voient le même quota restant.
+const salonSpectateur = (userId) => `spectateur:${userId}`;
 
 // Sièges que `userId` tient encore sur l'événement, avec le socket qui les a sélectionnés.
 function selectionsDe(evenementId, userId) {
@@ -80,6 +89,30 @@ function oublierPlafondSiVide(evenementId, userId) {
   plafonds.delete(k);
 }
 
+// Billets et transactions qu'il reste au spectateur sur l'événement (#176). Les sièges en sélection sont
+// comptés au moment de l'envoi, après la lecture en base : deux envois rapprochés ne peuvent pas se
+// doubler avec un nombre de sièges dépassé.
+function quotaRestant(evenementId, userId, { billets, transactions }) {
+  return {
+    evenementId,
+    billetsRestants: Math.max(0, MAX_BILLETS - billets - selectionsDe(evenementId, userId).length),
+    transactionsRestantes: Math.max(0, MAX_TRANSACTIONS - transactions),
+    maxBillets: MAX_BILLETS,
+    maxTransactions: MAX_TRANSACTIONS,
+  };
+}
+
+// Envoie le quota à jour à tous les onglets du spectateur. Best-effort : un souci de lecture en base ne
+// doit faire échouer ni une sélection ni une réservation, le prochain envoi corrigera l'affichage.
+async function diffuserQuota(evenementId, userId, compte = null) {
+  try {
+    const c = compte ?? (await compterReservations(evenementId, userId));
+    io?.to(salonSpectateur(userId)).emit('quota:maj', quotaRestant(evenementId, userId, c));
+  } catch {
+    // Rien : l'affichage du quota se rattrapera au prochain envoi.
+  }
+}
+
 function liberer(evenementId, siegeId) {
   const k = cle(evenementId, siegeId);
   const s = selections.get(k);
@@ -87,6 +120,7 @@ function liberer(evenementId, siegeId) {
   selections.delete(k);
   io?.to(salon(evenementId)).emit('siege:libere', { siegeId });
   oublierPlafondSiVide(evenementId, s.userId);
+  diffuserQuota(evenementId, s.userId);
 }
 
 // Plafond atteint (#163, #169) : toute la sélection du spectateur est libérée d'un coup. Il est prévenu par
@@ -107,14 +141,23 @@ function atteindrePlafond(evenementId, userId) {
 async function verifierProprietaireEvenementParDefaut() {
   return null;
 }
+// Même principe (#176) : server.js injecte reservationsService.compterReservations.
+async function compterReservationsParDefaut() {
+  return { billets: 0, transactions: 0 };
+}
 
 // `plafondMs` ne sert qu'aux tests (#163) : avec de faux minuteurs, sauter 2 minutes déclencherait aussi le
 // battement de cœur de Socket.IO, qui couperait les clients avant que le plafond soit atteint.
 function init(
   httpServer,
-  { verifierProprietaireEvenement = verifierProprietaireEvenementParDefaut, plafondMs = PLAFOND_SELECTION_MS } = {},
+  {
+    verifierProprietaireEvenement = verifierProprietaireEvenementParDefaut,
+    compterReservations: compter = compterReservationsParDefaut,
+    plafondMs = PLAFOND_SELECTION_MS,
+  } = {},
 ) {
   plafondSelectionMs = plafondMs;
+  compterReservations = compter;
   io = new Server(httpServer, { cors: { origin: '*' } });
 
   // Visiteur anonyme accepté (il voit le plan bouger) ; seul un spectateur connecté peut sélectionner.
@@ -130,6 +173,7 @@ function init(
 
   io.on('connection', (socket) => {
     socket.data.plans = new Set();
+    if (socket.data.user?.role === 'spectateur') socket.join(salonSpectateur(socket.data.user.id));
 
     socket.on('plan:rejoindre', (evenementId) => {
       // Un identifiant mal formé créerait un compteur à part : on ignore ce qui n'est pas un entier.
@@ -141,6 +185,7 @@ function init(
         .map(([k]) => Number(k.slice(prefixe.length)));
       socket.emit('plan:selections', { siegeIds });
       entrerSurPlan(socket, evenementId);
+      if (socket.data.user?.role === 'spectateur') diffuserQuota(evenementId, socket.data.user.id);
     });
 
     socket.on('plan:quitter', (evenementId) => {
@@ -169,11 +214,26 @@ function init(
 
     socket.on('ventes:quitter', (evenementId) => socket.leave(salonVentes(evenementId)));
 
-    socket.on('siege:selectionner', ({ evenementId, siegeId }, ack) => {
+    socket.on('siege:selectionner', async ({ evenementId, siegeId }, ack) => {
       const user = socket.data.user;
       if (user?.role !== 'spectateur') return ack?.({ ok: false, error: 'Réservé aux spectateurs connectés.' });
       const k = cle(evenementId, siegeId);
-      if (selections.has(k)) return ack?.({ ok: false, error: 'Ce siège est en cours de sélection par quelqu\'un d\'autre.' });
+      const dejaPris = () => ack?.({ ok: false, error: 'Ce siège est en cours de sélection par quelqu\'un d\'autre.' });
+      if (selections.has(k)) return dejaPris();
+      // Limites de #176, vérifiées dès la sélection et pas seulement à la confirmation.
+      let compte;
+      try {
+        compte = await compterReservations(evenementId, user.id);
+      } catch {
+        return ack?.({ ok: false, error: 'Erreur serveur.' });
+      }
+      // Tout ce qui suit est synchrone : deux sélections simultanées (deux onglets) ne peuvent plus
+      // s'intercaler entre la vérification et l'ajout, et la 9e est forcément refusée.
+      if (selections.has(k)) return dejaPris();
+      if (compte.transactions >= MAX_TRANSACTIONS) return ack?.({ ok: false, error: MESSAGE_LIMITE_TRANSACTIONS });
+      if (compte.billets + selectionsDe(evenementId, user.id).length >= MAX_BILLETS) {
+        return ack?.({ ok: false, error: MESSAGE_LIMITE_BILLETS });
+      }
       selections.set(k, { userId: user.id, socketId: socket.id });
       // Le plafond part du premier siège et n'est jamais relancé par les suivants (#169).
       const kp = clePlafond(evenementId, user.id);
@@ -186,6 +246,7 @@ function init(
       // delaiMs (#37, #169) : temps qui reste avant le plafond, le même pour toute la sélection. Le client
       // en tire son compte à rebours sans dupliquer PLAFOND_SELECTION_MS dans son propre code.
       ack?.({ ok: true, delaiMs: Math.max(0, plafonds.get(kp).echeance - maintenant) });
+      diffuserQuota(evenementId, user.id, compte);
     });
 
     socket.on('siege:deselectionner', ({ evenementId, siegeId }) => {
@@ -247,5 +308,6 @@ module.exports = {
   tientSelection,
   diffuserReserves,
   diffuserVentes,
+  diffuserQuota,
   PLAFOND_SELECTION_MS,
 };

@@ -262,3 +262,30 @@ test("deux annulations simultanées de la même réservation : une seule s'appli
   expect(resultats.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
   expect(resultats.find((r) => r.status === 'rejected').reason).toMatchObject({ status: 409 });
 });
+
+// #176 : une transaction annulée compte toujours dans les 3, et deux confirmations simultanées du même
+// spectateur ne peuvent pas dépasser la limite ensemble (verrou pg_advisory_xact_lock de reserverSieges).
+test('refuse la 4e transaction, même après en avoir annulé une', async () => {
+  const [siege1, siege2, siege3] = sieges;
+  const reserver = (siege) => reserverSieges({ spectateurId: spectateur.id, evenementId: evenement.id, siegeIds: [siege.id] });
+  const [premiere] = await reserver(siege1);
+  await reserver(siege2);
+  await reserver(siege3);
+  await annulerReservation({ reservationId: premiere.id, organisateurId: organisateur.id });
+
+  await expect(reserver(siege1)).rejects.toMatchObject({ status: 403 });
+});
+
+test('deux confirmations simultanées du même spectateur sur des sièges différents ne dépassent pas 3 transactions', async () => {
+  const [siege1, siege2, siege3] = sieges;
+  const reserver = (siege) => reserverSieges({ spectateurId: spectateur.id, evenementId: evenement.id, siegeIds: [siege.id] });
+  const [premiere] = await reserver(siege1);
+  await reserver(siege2);
+  await annulerReservation({ reservationId: premiere.id, organisateurId: organisateur.id });
+
+  // 2 transactions déjà faites : des deux suivantes, envoyées en même temps, une seule peut passer.
+  const resultats = await Promise.allSettled([reserver(siege1), reserver(siege3)]);
+
+  expect(resultats.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+  expect(resultats.find((r) => r.status === 'rejected').reason).toMatchObject({ status: 403 });
+});

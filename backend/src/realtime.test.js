@@ -466,3 +466,120 @@ describe('nombre de personnes qui consultent le plan (#145)', () => {
     expect(JSON.stringify(recu)).not.toMatch(/541/);
   });
 });
+
+describe('limite de 8 billets et 3 transactions par événement (#176)', () => {
+  // Serveur à part, avec le compte en base injecté : billets réservés et transactions déjà confirmées.
+  let rt;
+  let serveurLimites;
+  let ioLimites;
+  let urlLimites;
+  const compterReservations = jest.fn();
+
+  beforeAll((done) => {
+    jest.isolateModules(() => {
+      rt = require('./realtime');
+    });
+    serveurLimites = http.createServer();
+    ioLimites = rt.init(serveurLimites, { compterReservations });
+    serveurLimites.listen(0, () => {
+      urlLimites = `http://localhost:${serveurLimites.address().port}`;
+      done();
+    });
+  });
+  afterAll(() => ioLimites.close());
+  beforeEach(() => compterReservations.mockResolvedValue({ billets: 0, transactions: 0 }));
+
+  // Un onglet du spectateur, déjà sur le plan, avec le premier quota que le serveur lui envoie.
+  async function onglet(userId, evenementId) {
+    const c = connecter(urlLimites, { auth: { token: jwt.sign({ userId, role: 'spectateur' }, jwtSecret) } });
+    clients.push(c);
+    const quota = attendre(c, 'quota:maj');
+    c.emit('plan:rejoindre', evenementId);
+    await attendre(c, 'plan:selections');
+    return { c, quota: await quota };
+  }
+  const selectionner = (c, evenementId, siegeId) => emettre(c, 'siege:selectionner', { evenementId, siegeId });
+
+  it('accepte le 8e siège et refuse le 9e, en comptant les sièges déjà réservés', async () => {
+    compterReservations.mockResolvedValue({ billets: 5, transactions: 1 });
+    const { c, quota } = await onglet(1, 40);
+    expect(quota).toEqual({ evenementId: 40, billetsRestants: 3, transactionsRestantes: 2, maxBillets: 8, maxTransactions: 3 });
+    expect(compterReservations).toHaveBeenCalledWith(40, 1);
+
+    for (const siegeId of [401, 402, 403]) {
+      expect((await selectionner(c, 40, siegeId)).ok).toBe(true); // 6e, 7e puis 8e billet
+    }
+    await expect(selectionner(c, 40, 404)).resolves.toEqual({
+      ok: false,
+      error: 'Vous avez atteint la limite de 8 billets pour cet événement (sièges réservés et sélectionnés compris).',
+    });
+    expect(rt.estSelectionneParAutre(40, [404], 2)).toBe(false);
+  });
+
+  it('compte ensemble les sièges sélectionnés dans deux onglets, même envoyés en même temps', async () => {
+    const { c: onglet1 } = await onglet(2, 41);
+    const { c: onglet2 } = await onglet(2, 41);
+
+    // 9 sélections lancées d'un coup, réparties sur les deux onglets : exactement 8 passent.
+    const reponses = await Promise.all(
+      [411, 412, 413, 414, 415, 416, 417, 418, 419].map((siegeId, i) =>
+        selectionner(i % 2 === 0 ? onglet1 : onglet2, 41, siegeId),
+      ),
+    );
+    expect(reponses.filter((r) => r.ok)).toHaveLength(8);
+    expect(reponses.filter((r) => !r.ok)[0].error).toMatch(/limite de 8 billets/);
+
+    // Libérer un siège dans un onglet en rend un à l'autre.
+    const tenu = [411, 412, 413, 414, 415, 416, 417, 418, 419].find((id, i) => reponses[i].ok && i % 2 === 0);
+    const quotaVuParOnglet2 = attendre(onglet2, 'quota:maj');
+    onglet1.emit('siege:deselectionner', { evenementId: 41, siegeId: tenu });
+    await expect(quotaVuParOnglet2).resolves.toMatchObject({ evenementId: 41, billetsRestants: 1 });
+    expect((await selectionner(onglet2, 41, 420)).ok).toBe(true);
+  });
+
+  it('envoie le quota à jour à tous les onglets du spectateur, et à lui seul', async () => {
+    const { c: onglet1 } = await onglet(3, 42);
+    const { c: onglet2 } = await onglet(3, 42);
+    const { c: autre } = await onglet(4, 42);
+    let recuParAutre = false;
+    autre.on('quota:maj', () => {
+      recuParAutre = true;
+    });
+
+    const vuParOnglet2 = attendre(onglet2, 'quota:maj');
+    await selectionner(onglet1, 42, 421);
+    await expect(vuParOnglet2).resolves.toMatchObject({ billetsRestants: 7, transactionsRestantes: 3 });
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(recuParAutre).toBe(false);
+  });
+
+  it('refuse toute sélection après 3 transactions confirmées', async () => {
+    compterReservations.mockResolvedValue({ billets: 3, transactions: 3 });
+    const { c, quota } = await onglet(5, 43);
+    expect(quota).toMatchObject({ billetsRestants: 5, transactionsRestantes: 0 });
+
+    await expect(selectionner(c, 43, 431)).resolves.toEqual({
+      ok: false,
+      error: 'Vous avez atteint la limite de 3 réservations confirmées pour cet événement.',
+    });
+  });
+
+  it('refuse la sélection sans rien bloquer si le compte en base échoue', async () => {
+    compterReservations.mockRejectedValue(new Error('base injoignable'));
+    const c = connecter(urlLimites, { auth: { token: jwt.sign({ userId: 6, role: 'spectateur' }, jwtSecret) } });
+    clients.push(c);
+    c.emit('plan:rejoindre', 44);
+    await attendre(c, 'plan:selections');
+
+    expect((await selectionner(c, 44, 441)).ok).toBe(false);
+    expect(rt.estSelectionneParAutre(44, [441], 7)).toBe(false);
+  });
+
+  it('diffuserQuota envoie le compte relu en base, après une réservation ou une annulation', async () => {
+    const { c } = await onglet(8, 45);
+    compterReservations.mockResolvedValue({ billets: 2, transactions: 1 });
+    const quota = attendre(c, 'quota:maj');
+    await rt.diffuserQuota(45, 8);
+    await expect(quota).resolves.toMatchObject({ billetsRestants: 6, transactionsRestantes: 2 });
+  });
+});
