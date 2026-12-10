@@ -583,3 +583,32 @@ describe('limite de 8 billets et 3 transactions par événement (#176)', () => {
     await expect(quota).resolves.toMatchObject({ billetsRestants: 6, transactionsRestantes: 2 });
   });
 });
+
+describe("siège libéré par l'annulation d'une réservation (#12, #14)", () => {
+  const dormir = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  // Un client déjà sur le plan de l'événement (dans sa room).
+  async function surLePlan(userId, evenementId) {
+    const c = client(userId);
+    c.emit('plan:rejoindre', evenementId);
+    await attendre(c, 'plan:selections');
+    return c;
+  }
+
+  it("l'annonce à tous ceux qui regardent le plan de l'événement, et à eux seuls", async () => {
+    const a = await surLePlan(1, 71);
+    const b = await surLePlan(2, 71);
+    const ailleurs = await surLePlan(3, 72);
+    let recuAilleurs = false;
+    ailleurs.on('sieges:annules', () => {
+      recuAilleurs = true;
+    });
+    const recus = Promise.all([attendre(a, 'sieges:annules'), attendre(b, 'sieges:annules')]);
+
+    realtime.diffuserAnnules(71, [711]);
+
+    await expect(recus).resolves.toEqual([{ siegeIds: [711] }, { siegeIds: [711] }]);
+    await dormir(100);
+    expect(recuAilleurs).toBe(false);
+  });
+});

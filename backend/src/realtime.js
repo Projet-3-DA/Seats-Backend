@@ -294,6 +294,12 @@ function diffuserReserves(evenementId, siegeIds) {
   io?.to(salon(evenementId)).emit('sieges:reserves', { siegeIds });
 }
 
+// Après une annulation (#12, #14) : le siège redevient libre. Sans cet envoi, un plan resté ouvert le
+// montrait encore « réservé » jusqu'au rechargement de la page.
+function diffuserAnnules(evenementId, siegeIds) {
+  io?.to(salon(evenementId)).emit('sieges:annules', { siegeIds });
+}
+
 // Tableau de bord des ventes de l'organisateur (#35) : poussé après toute réservation ou annulation sur
 // l'événement, pour remplacer le sondage toutes les 5 s par une mise à jour immédiate. Diffusé uniquement
 // dans `salonVentes` (voir plus haut) : jamais dans la room publique du plan de salle.
@@ -307,6 +313,7 @@ module.exports = {
   estSelectionneParAutre,
   tientSelection,
   diffuserReserves,
+  diffuserAnnules,
   diffuserVentes,
   diffuserQuota,
   PLAFOND_SELECTION_MS,

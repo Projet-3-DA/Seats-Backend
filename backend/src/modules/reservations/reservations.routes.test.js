@@ -198,6 +198,20 @@ describe('POST /api/reservations/:id/annulation (#14)', () => {
     expect(prisma.reservation.updateMany.mock.calls[0][0].data.motifAnnulation).toBe('Erreur de siège');
   });
 
+  it('annonce le siège redevenu libre aux plans ouverts', async () => {
+    const diffuserAnnules = jest.spyOn(realtime, 'diffuserAnnules');
+    prisma.reservation.findUnique
+      .mockResolvedValueOnce(reservation)
+      .mockResolvedValueOnce({ id: 5, statut: 'annulee', evenementId: 1, siegeId: 101, spectateurId: 3 });
+    prisma.reservation.updateMany.mockResolvedValue({ count: 1 });
+
+    const res = await request(app).post('/api/reservations/5/annulation').set('Authorization', orga()).send({});
+
+    expect(res.status).toBe(200);
+    expect(diffuserAnnules).toHaveBeenCalledWith(1, [101]);
+    diffuserAnnules.mockRestore();
+  });
+
   it('accepte une annulation sans corps de requête', async () => {
     prisma.reservation.findUnique.mockResolvedValueOnce(reservation).mockResolvedValueOnce({ id: 5 });
     prisma.reservation.updateMany.mockResolvedValue({ count: 1 });
@@ -267,5 +281,19 @@ describe('POST /api/reservations/:id/annuler (#12)', () => {
 
     expect(res.status).toBe(200);
     expect(res.body.data.statut).toBe('annulee');
+  });
+
+  it('annonce le siège redevenu libre aux plans ouverts', async () => {
+    const diffuserAnnules = jest.spyOn(realtime, 'diffuserAnnules');
+    prisma.reservation.findUnique
+      .mockResolvedValueOnce(reservation)
+      .mockResolvedValueOnce({ id: 5, statut: 'annulee', evenementId: 1, siegeId: 101, spectateurId: 3 });
+    prisma.reservation.updateMany.mockResolvedValue({ count: 1 });
+
+    const res = await request(app).post('/api/reservations/5/annuler').set('Authorization', spectateur()).send({});
+
+    expect(res.status).toBe(200);
+    expect(diffuserAnnules).toHaveBeenCalledWith(1, [101]);
+    diffuserAnnules.mockRestore();
   });
 });
