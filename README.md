@@ -59,6 +59,7 @@ npm start            # http://localhost:3000
 | `MICROSOFT_CLIENT_ID` / `MICROSOFT_CLIENT_SECRET` | Application Microsoft Entra ID (OpenID Connect) — facultatif |
 | `BACKEND_URL` | Adresse publique de l'API pour les callbacks OIDC (défaut : `http://localhost:3000`) |
 | `FRONTEND_URL` | Adresse du frontend, où revenir après la connexion GitHub (défaut : `http://localhost:5173`) |
+| `APP_SCHEME` | Scheme de l'app mobile (`scheme` de `app.json`), où revenir après une connexion lancée depuis iOS/Android (défaut : `seats`) |
 
 ## Tests
 
@@ -91,10 +92,10 @@ Toutes les routes sont préfixées par `/api`. `GET /` renvoie un simple statut 
 | POST | `/api/auth/register` | Créer un compte (courriel, mot de passe, rôle `spectateur` ou `organisateur`) |
 | POST | `/api/auth/login` | Se connecter (renvoie un JWT valable 1 h) |
 | GET | `/api/auth/me` | Utilisateur courant (JWT requis) |
-| GET | `/api/auth/github` | Redirige vers GitHub pour se connecter (OAuth 2). `?role=spectateur\|organisateur` (facultatif, page d'inscription) : rôle d'un compte créé à cette connexion |
-| GET | `/api/auth/github/callback` | Retour de GitHub : crée le compte au besoin (rôle `spectateur`) puis redirige vers `FRONTEND_URL/connexion-externe#token=<JWT>` (ou `#erreur=<message>`) |
+| GET | `/api/auth/github` | Redirige vers GitHub pour se connecter (OAuth 2). `?role=spectateur\|organisateur` (facultatif, page d'inscription) : rôle d'un compte créé à cette connexion. `?mobile=1` (facultatif, app iOS/Android) : le retour se fait dans l'app |
+| GET | `/api/auth/github/callback` | Retour de GitHub : crée le compte au besoin (rôle `spectateur`) puis redirige vers `FRONTEND_URL/connexion-externe#token=<JWT>` (ou `#erreur=<message>`). Avec `?mobile=1` au départ (`/api/auth/github?mobile=1`) : redirige vers `<APP_SCHEME>://connexion-externe?token=<JWT>` (ou `?erreur=<message>`) |
 | GET | `/api/auth/fournisseurs` | Fournisseurs de connexion externe configurés (ex. `["github", "google"]`) |
-| GET | `/api/auth/:fournisseur` | Connexion OpenID Connect (`google`, `microsoft`) : redirige vers le fournisseur (PKCE, nonce, state). Même paramètre `?role=` que GitHub |
+| GET | `/api/auth/:fournisseur` | Connexion OpenID Connect (`google`, `microsoft`) : redirige vers le fournisseur (PKCE, nonce, state). Mêmes paramètres `?role=` et `?mobile=1` que GitHub |
 | GET | `/api/auth/:fournisseur/callback` | Retour du fournisseur : vérifie l'ID token, crée ou retrouve le compte, puis redirige comme pour GitHub |
 | GET | `/api/salles` | Lister les salles de l'organisateur connecté (JWT requis) |
 | POST | `/api/salles` | Créer une salle (JWT requis, rôle `organisateur`) |

@@ -118,3 +118,44 @@ describe("rôle choisi sur la page d'inscription (GitHub)", () => {
     expect(githubService.urlAutorisation).not.toHaveBeenCalled();
   });
 });
+
+describe("connexion GitHub depuis l'app mobile (?mobile=1)", () => {
+  const APP = `${require('../../config/env').appScheme}://connexion-externe`;
+
+  it('garde « mobile » dans le cookie de la tentative', async () => {
+    githubService.urlAutorisation.mockImplementation((state) => `https://github.com/login/oauth/authorize?state=${state}`);
+
+    const res = await request(app).get('/api/auth/github?mobile=1');
+
+    const state = new URL(res.headers.location).searchParams.get('state');
+    expect(res.headers['set-cookie'][0]).toContain(
+      `github_state=${encodeURIComponent(JSON.stringify({ state, mobile: true }))}`,
+    );
+  });
+
+  it("renvoie le token à l'app (scheme) et non au site web", async () => {
+    githubService.connexion.mockResolvedValue('jwt-abc');
+
+    const res = await request(app)
+      .get('/api/auth/github/callback?code=c1&state=s1')
+      .set('Cookie', `github_state=${encodeURIComponent(JSON.stringify({ state: 's1', mobile: true }))}`);
+
+    expect(res.headers.location).toBe(`${APP}?token=jwt-abc`);
+  });
+
+  it("renvoie l'erreur à l'app si l'utilisateur refuse sur GitHub", async () => {
+    const res = await request(app)
+      .get('/api/auth/github/callback?error=access_denied&state=s1')
+      .set('Cookie', `github_state=${encodeURIComponent(JSON.stringify({ state: 's1', mobile: true }))}`);
+
+    expect(decodeURIComponent(res.headers.location)).toBe(`${APP}?erreur=Connexion GitHub annulée.`);
+  });
+
+  it("ignore une autre valeur que « 1 » (retour web)", async () => {
+    githubService.urlAutorisation.mockImplementation((state) => `https://github.com/login/oauth/authorize?state=${state}`);
+
+    const res = await request(app).get('/api/auth/github?mobile=https://pirate.test');
+
+    expect(res.headers['set-cookie'][0]).not.toContain('mobile');
+  });
+});

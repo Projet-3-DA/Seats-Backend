@@ -26,4 +26,7 @@ module.exports = {
   backendUrl: (process.env.BACKEND_URL || 'http://localhost:3000').replace(/\/$/, ''),
   // Où renvoyer le navigateur une fois connecté (le frontend lit le token dans l'URL).
   frontendUrl: (process.env.FRONTEND_URL || 'http://localhost:5173').replace(/\/$/, ''),
+  // Scheme d'URL de l'app mobile (champ `scheme` de app.json) : retour dans l'app après une connexion
+  // externe lancée depuis iOS/Android (<appScheme>://connexion-externe).
+  appScheme: process.env.APP_SCHEME || 'seats',
 };
