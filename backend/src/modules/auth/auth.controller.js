@@ -6,7 +6,7 @@ const env = require('../../config/env');
 
 // Le `state` envoyé à GitHub est aussi gardé dans un cookie httpOnly : au callback, les deux doivent
 // correspondre, sinon la requête ne vient pas de ce navigateur (CSRF). Le cookie garde aussi le rôle
-// choisi sur la page d'inscription, s'il y en a un.
+// choisi sur la page d'inscription, s'il y en a un, et si la connexion vient de l'app mobile.
 const COOKIE_STATE = 'github_state';
 const OPTIONS_COOKIE = { httpOnly: true, sameSite: 'lax', path: '/api/auth/github', maxAge: 10 * 60 * 1000 };
 
@@ -58,6 +58,23 @@ function roleDemande(req) {
   return role;
 }
 
+// `?mobile=1` : connexion lancée depuis l'app iOS/Android. Gardé dans le cookie de la tentative pour
+// renvoyer le token à l'app (scheme fixé côté serveur) et non au site web. `undefined` sinon, pour ne
+// rien ajouter au cookie d'une connexion web.
+function depuisMobile(req) {
+  return req.query.mobile === '1' ? true : undefined;
+}
+
+// Adresse de retour une fois la connexion terminée (ou en échec). Web : le token va dans le fragment (#),
+// jamais envoyé à un serveur. Mobile : il va dans la query de l'URL de l'app, qui ne passe par aucun
+// serveur non plus ; l'app la reçoit directement de la fenêtre de connexion. Jamais une adresse fournie
+// par le client : le token ne peut partir que vers le frontend ou l'app configurés.
+function urlRetour(tentative, cle, valeur) {
+  const parametre = `${cle}=${encodeURIComponent(valeur)}`;
+  if (tentative?.mobile === true) return `${env.appScheme}://connexion-externe?${parametre}`;
+  return `${env.frontendUrl}/connexion-externe#${parametre}`;
+}
+
 function lireJson(req, nom) {
   try {
     return JSON.parse(lireCookie(req, nom) || 'null');
@@ -71,7 +88,7 @@ function github(req, res, next) {
     const role = roleDemande(req);
     const state = randomBytes(16).toString('hex');
     const url = githubService.urlAutorisation(state);
-    res.cookie(COOKIE_STATE, JSON.stringify({ state, role }), OPTIONS_COOKIE);
+    res.cookie(COOKIE_STATE, JSON.stringify({ state, role, mobile: depuisMobile(req) }), OPTIONS_COOKIE);
     res.redirect(url);
   } catch (error) {
     next(error);
@@ -83,8 +100,8 @@ function lireCookie(req, nom) {
   return paire ? decodeURIComponent(paire.slice(1).join('=')) : null;
 }
 
-// Le navigateur arrive ici depuis GitHub : on le renvoie toujours vers le frontend, avec le token ou
-// l'erreur dans le fragment (#), qui n'est jamais envoyé à un serveur ni gardé dans les logs.
+// Le navigateur arrive ici depuis GitHub : on le renvoie toujours vers le frontend (ou l'app mobile),
+// avec le token ou l'erreur (voir urlRetour).
 async function githubCallback(req, res) {
   const tentative = lireJson(req, COOKIE_STATE);
   res.clearCookie(COOKIE_STATE, { path: OPTIONS_COOKIE.path });
@@ -97,11 +114,11 @@ async function githubCallback(req, res) {
       throw Object.assign(new Error('Connexion GitHub annulée.'), { status: 401 });
     }
     const token = await githubService.connexion(req.query.code, tentative.role);
-    res.redirect(`${env.frontendUrl}/connexion-externe#token=${encodeURIComponent(token)}`);
+    res.redirect(urlRetour(tentative, 'token', token));
   } catch (error) {
     if (!error.status) console.error('[GitHub OAuth]:', error);
     const message = error.status ? error.message : 'Erreur lors de la connexion GitHub.';
-    res.redirect(`${env.frontendUrl}/connexion-externe#erreur=${encodeURIComponent(message)}`);
+    res.redirect(urlRetour(tentative, 'erreur', message));
   }
 }
 
@@ -122,7 +139,7 @@ async function oidc(req, res, next) {
     const url = await oidcService.urlAutorisation(req.params.fournisseur, tentative);
     res.cookie(
       COOKIE_OIDC,
-      JSON.stringify({ ...tentative, fournisseur: req.params.fournisseur, role }),
+      JSON.stringify({ ...tentative, fournisseur: req.params.fournisseur, role, mobile: depuisMobile(req) }),
       OPTIONS_COOKIE_OIDC,
     );
     res.redirect(url);
@@ -143,11 +160,11 @@ async function oidcCallback(req, res) {
       throw Object.assign(new Error('Connexion annulée.'), { status: 401 });
     }
     const token = await oidcService.connexion(req.params.fournisseur, req.query.code, tentative);
-    res.redirect(`${env.frontendUrl}/connexion-externe#token=${encodeURIComponent(token)}`);
+    res.redirect(urlRetour(tentative, 'token', token));
   } catch (error) {
     if (!error.status) console.error('[OIDC]:', error);
     const message = error.status ? error.message : 'Erreur lors de la connexion.';
-    res.redirect(`${env.frontendUrl}/connexion-externe#erreur=${encodeURIComponent(message)}`);
+    res.redirect(urlRetour(tentative, 'erreur', message));
   }
 }
 

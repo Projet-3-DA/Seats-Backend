@@ -128,3 +128,23 @@ describe("rôle choisi sur la page d'inscription (OIDC)", () => {
     expect(oidcService.urlAutorisation).not.toHaveBeenCalled();
   });
 });
+
+describe("connexion OIDC depuis l'app mobile (?mobile=1)", () => {
+  const APP = `${env.appScheme}://connexion-externe`;
+
+  it("garde « mobile » dans la tentative et renvoie le token à l'app", async () => {
+    oidcService.nouvelleTentative.mockReturnValue(TENTATIVE);
+    oidcService.urlAutorisation.mockResolvedValue('https://auth.google.test/authorize?state=s1');
+
+    const res = await request(app).get('/api/auth/google?mobile=1');
+
+    const valeur = { ...TENTATIVE, fournisseur: 'google', mobile: true };
+    expect(res.headers['set-cookie'][0]).toContain(cookieTentative(valeur));
+
+    oidcService.connexion.mockResolvedValue('jwt-abc');
+    const retour = await request(app)
+      .get('/api/auth/google/callback?code=c1&state=s1')
+      .set('Cookie', cookieTentative(valeur));
+    expect(retour.headers.location).toBe(`${APP}?token=jwt-abc`);
+  });
+});
