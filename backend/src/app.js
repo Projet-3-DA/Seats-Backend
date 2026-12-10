@@ -14,6 +14,11 @@ app.get('/', (req, res) => {
   res.json({ status: 'ok', message: 'API Seats backend opérationnelle' });
 });
 
+// Vérification Google Search Console (propriété https://seats-backend-bfh3.onrender.com)
+app.get('/googled6d7706f71c3ddf7.html', (req, res) => {
+  res.type('text/html').send('google-site-verification: googled6d7706f71c3ddf7.html');
+});
+
 app.use(errorMiddleware);
 
 module.exports = app;
