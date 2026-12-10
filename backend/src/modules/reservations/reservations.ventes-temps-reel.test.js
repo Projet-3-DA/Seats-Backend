@@ -7,6 +7,7 @@ jest.mock('../../realtime', () => ({
   estSelectionneParAutre: jest.fn(() => false),
   tientSelection: jest.fn(() => true),
   diffuserReserves: jest.fn(),
+  diffuserAnnules: jest.fn(),
   diffuserVentes: jest.fn(),
   diffuserQuota: jest.fn(async () => {}),
 }));

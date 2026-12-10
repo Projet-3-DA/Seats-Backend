@@ -66,6 +66,8 @@ async function annulerReservation(req, res, next) {
       organisateurId: req.user.id,
       motif: req.body?.motif?.trim(),
     });
+    // Le siège redevient libre sur les plans ouverts.
+    realtime.diffuserAnnules(reservation.evenementId, [reservation.siegeId]);
     // Un siège annulé ne compte plus dans les billets du spectateur (#176).
     await realtime.diffuserQuota(reservation.evenementId, reservation.spectateurId);
     await diffuserVentesMaj(reservation.evenementId);
@@ -90,6 +92,8 @@ async function annulerMaReservation(req, res, next) {
       spectateurId: req.user.id,
       motif: req.body?.motif?.trim(),
     });
+    // Le siège redevient libre sur les plans ouverts.
+    realtime.diffuserAnnules(reservation.evenementId, [reservation.siegeId]);
     // Un siège annulé ne compte plus dans les billets du spectateur (#176).
     await realtime.diffuserQuota(reservation.evenementId, reservation.spectateurId);
     await diffuserVentesMaj(reservation.evenementId);
